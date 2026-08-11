@@ -3,6 +3,42 @@ import XCTest
 
 final class LogiUsageBootstrapTests: XCTestCase {
 
+    private func makeGestureBinding(
+        type: EventType = .mouse,
+        code: UInt16,
+        isEnabled: Bool = true
+    ) -> GestureBinding {
+        let trigger = RecordedEvent(
+            type: type,
+            code: code,
+            modifiers: 0,
+            displayComponents: ["test"],
+            deviceFilter: nil
+        )
+        return GestureBinding(
+            triggerEvent: trigger,
+            rightAction: "moveSpaceRight",
+            isEnabled: isEnabled
+        )
+    }
+
+    func testGestureBindingCodesOnlyIncludesActionableLogiMouseGestures() {
+        let trigger = RecordedEvent(
+            type: .mouse,
+            code: 2208,
+            modifiers: 0,
+            deviceFilter: nil
+        )
+
+        XCTAssertEqual(LogiUsageBootstrap.gestureBindingCodes(from: [
+            makeGestureBinding(code: 2208),
+            makeGestureBinding(code: 2209, isEnabled: false),
+            makeGestureBinding(type: .keyboard, code: 2210),
+            makeGestureBinding(code: 2),
+            GestureBinding(triggerEvent: trigger),
+        ]), [2208])
+    }
+
     /// Smoke: refreshAll runs without crashing and reads Options without trapping.
     /// Cannot deterministically assert registry content because Options.shared has live state.
     func testRefreshAll_runsWithoutCrash() {

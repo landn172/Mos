@@ -72,20 +72,19 @@ final class GestureProcessorTests: XCTestCase {
     }
 
     /// 创建 mouse InputEvent
-    private func makeMouseEvent(code: UInt16, phase: InputPhase) -> InputEvent {
+    private func makeMouseEvent(
+        code: UInt16,
+        phase: InputPhase,
+        device: InputDevice? = nil
+    ) -> InputEvent {
         return InputEvent(
             type: .mouse,
             code: code,
             modifiers: CGEventFlags(rawValue: 0),
             phase: phase,
             source: .hidPP,
-            device: nil
+            device: device
         )
-    }
-
-    /// 创建最小化 CGEvent (用于 handleButtonEvent 的 cgEvent 参数)
-    private func makeCGMouseEvent(type: CGEventType = .otherMouseDown) -> CGEvent {
-        return CGEvent(source: CGEventSource(stateID: .hidSystemState))!
     }
 
     override func setUp() {
@@ -165,8 +164,7 @@ final class GestureProcessorTests: XCTestCase {
     func testHandleButtonEvent_idle_noMatch_passthrough() {
         // No gesture bindings registered → passthrough
         let event = makeMouseEvent(code: 2, phase: .down)
-        let cgEvent = makeCGMouseEvent()
-        let result = GestureProcessor.shared.handleButtonEvent(event, cgEvent: cgEvent)
+        let result = GestureProcessor.shared.handleButtonEvent(event)
         XCTAssertEqual(result, .passthrough)
     }
 
@@ -176,8 +174,7 @@ final class GestureProcessorTests: XCTestCase {
         GestureProcessor.shared.invalidateCache()
 
         let event = makeMouseEvent(code: 2, phase: .down)
-        let cgEvent = makeCGMouseEvent()
-        let result = GestureProcessor.shared.handleButtonEvent(event, cgEvent: cgEvent)
+        let result = GestureProcessor.shared.handleButtonEvent(event)
         XCTAssertEqual(result, .consumed, "Matching button down should be consumed (gesture pending)")
     }
 
@@ -188,11 +185,11 @@ final class GestureProcessorTests: XCTestCase {
 
         // Down → pending
         let downEvent = makeMouseEvent(code: 2, phase: .down)
-        _ = GestureProcessor.shared.handleButtonEvent(downEvent, cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(downEvent)
 
         // Up of trigger → consumed (click replay)
         let upEvent = makeMouseEvent(code: 2, phase: .up)
-        let result = GestureProcessor.shared.handleButtonEvent(upEvent, cgEvent: makeCGMouseEvent())
+        let result = GestureProcessor.shared.handleButtonEvent(upEvent)
         XCTAssertEqual(result, .consumed, "Releasing trigger without reaching threshold should be consumed")
     }
 
@@ -203,11 +200,11 @@ final class GestureProcessorTests: XCTestCase {
 
         // Middle button down → pending
         let downEvent = makeMouseEvent(code: 2, phase: .down)
-        _ = GestureProcessor.shared.handleButtonEvent(downEvent, cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(downEvent)
 
         // Release a DIFFERENT button → passthrough (not the trigger)
         let otherUpEvent = makeMouseEvent(code: 3, phase: .up)
-        let result = GestureProcessor.shared.handleButtonEvent(otherUpEvent, cgEvent: makeCGMouseEvent())
+        let result = GestureProcessor.shared.handleButtonEvent(otherUpEvent)
         XCTAssertEqual(result, .passthrough)
     }
 
@@ -218,7 +215,7 @@ final class GestureProcessorTests: XCTestCase {
 
         // Trigger down → pending
         let downEvent = makeMouseEvent(code: 2, phase: .down)
-        _ = GestureProcessor.shared.handleButtonEvent(downEvent, cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(downEvent)
 
         // Simulate motion that crosses threshold (directly call handleMotionEvent)
         let motionEvent = makeCGMotionEvent(deltaX: 0, deltaY: -50)
@@ -226,8 +223,89 @@ final class GestureProcessorTests: XCTestCase {
 
         // Trigger up → consumed (gesture was already fired, just cleanup)
         let upEvent = makeMouseEvent(code: 2, phase: .up)
-        let result = GestureProcessor.shared.handleButtonEvent(upEvent, cgEvent: makeCGMouseEvent())
+        let result = GestureProcessor.shared.handleButtonEvent(upEvent)
         XCTAssertEqual(result, .consumed)
+    }
+
+    // MARK: - Logitech M720 Gesture Button Tests
+
+    func testM720GestureButton_motionThenRelease_isConsumed() {
+        let m720GestureCode: UInt16 = 2208
+        Options.shared.gestures.binding = [
+            makeGestureBinding(code: m720GestureCode, threshold: 10.0)
+        ]
+        GestureProcessor.shared.invalidateCache()
+
+        XCTAssertEqual(
+            GestureProcessor.shared.handleButtonEvent(
+                makeMouseEvent(code: m720GestureCode, phase: .down)
+            ),
+            .consumed
+        )
+        GestureProcessor.shared.handleMotionEvent(makeCGMotionEvent(deltaX: 40, deltaY: 0))
+        XCTAssertEqual(
+            GestureProcessor.shared.handleButtonEvent(
+                makeMouseEvent(code: m720GestureCode, phase: .up)
+            ),
+            .consumed
+        )
+    }
+
+    func testM720GestureButton_respectsDeviceFilter() {
+        let m720GestureCode: UInt16 = 2208
+        let trigger = RecordedEvent(
+            type: .mouse,
+            code: m720GestureCode,
+            modifiers: 0,
+            displayComponents: ["Gesture Button"],
+            deviceFilter: DeviceFilter(vendorId: 0x046D, productId: 0xB015)
+        )
+        Options.shared.gestures.binding = [GestureBinding(triggerEvent: trigger, rightAction: "moveSpaceRight")]
+        GestureProcessor.shared.invalidateCache()
+
+        let otherDevice = InputDevice(vendorId: 0x046D, productId: 0xFFFF, name: "Other Logitech Mouse")
+        XCTAssertEqual(
+            GestureProcessor.shared.handleButtonEvent(
+                makeMouseEvent(code: m720GestureCode, phase: .down, device: otherDevice)
+            ),
+            .passthrough
+        )
+    }
+
+    func testM720GestureButton_ignoresCapsLockDuplicate() {
+        let code: UInt16 = 2208
+        let working = GestureBinding(
+            triggerEvent: RecordedEvent(type: .mouse, code: code, modifiers: 0, deviceFilter: nil),
+            rightAction: "moveSpaceRight"
+        )
+        let visuallyIdenticalEmptyDuplicate = GestureBinding(
+            triggerEvent: RecordedEvent(
+                type: .mouse,
+                code: code,
+                modifiers: UInt(CGEventFlags.maskAlphaShift.rawValue),
+                deviceFilter: nil
+            )
+        )
+        Options.shared.gestures.binding = [working, visuallyIdenticalEmptyDuplicate]
+        GestureProcessor.shared.invalidateCache()
+
+        var motionTapStarted = false
+        MouseInteractionSessionController.shared.setTestingMotionTapHooks(
+            start: { motionTapStarted = true },
+            stop: {}
+        )
+        let event = InputEvent(
+            type: .mouse,
+            code: code,
+            modifiers: .maskAlphaShift,
+            phase: .down,
+            source: .hidPP,
+            device: nil
+        )
+
+        XCTAssertEqual(GestureProcessor.shared.handleButtonEvent(event), .consumed)
+        XCTAssertTrue(motionTapStarted)
+        XCTAssertEqual(working.triggerEvent, visuallyIdenticalEmptyDuplicate.triggerEvent)
     }
 
     // MARK: - GestureBinding Matching Tests
@@ -249,7 +327,7 @@ final class GestureProcessorTests: XCTestCase {
             modifiers: .maskCommand,
             phase: .down, source: .hidPP, device: nil
         )
-        let result = GestureProcessor.shared.handleButtonEvent(event, cgEvent: makeCGMouseEvent())
+        let result = GestureProcessor.shared.handleButtonEvent(event)
         XCTAssertEqual(result, .consumed)
     }
 
@@ -290,6 +368,36 @@ final class GestureProcessorTests: XCTestCase {
         XCTAssertFalse(binding.hasAnyAction)
     }
 
+    func testGestureBinding_emptyActionDoesNotReserveTriggerForRecording() {
+        let binding = GestureBinding(
+            triggerEvent: RecordedEvent(
+                type: .mouse,
+                code: 2208,
+                modifiers: 0,
+                deviceFilter: nil
+            ),
+            rightAction: ""
+        )
+
+        XCTAssertFalse(binding.hasAnyAction)
+        XCTAssertFalse(binding.isActionable)
+    }
+
+    func testGestureBinding_disabledActionDoesNotReserveTriggerForRecording() {
+        let binding = GestureBinding(
+            triggerEvent: RecordedEvent(
+                type: .mouse,
+                code: 2208,
+                modifiers: 0,
+                deviceFilter: nil
+            ),
+            rightAction: "moveSpaceRight",
+            isEnabled: false
+        )
+
+        XCTAssertFalse(binding.isActionable)
+    }
+
     // MARK: - Motion Tap State Tests
 
     func testMotionTap_startsWhenGestureBegins() {
@@ -304,7 +412,7 @@ final class GestureProcessorTests: XCTestCase {
         )
 
         let event = makeMouseEvent(code: 2, phase: .down)
-        _ = GestureProcessor.shared.handleButtonEvent(event, cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(event)
 
         waitForExpectations(timeout: 1.0)
     }
@@ -322,11 +430,11 @@ final class GestureProcessorTests: XCTestCase {
 
         // Start gesture
         let downEvent = makeMouseEvent(code: 2, phase: .down)
-        _ = GestureProcessor.shared.handleButtonEvent(downEvent, cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(downEvent)
 
         // Cancel gesture (trigger released without crossing threshold)
         let upEvent = makeMouseEvent(code: 2, phase: .up)
-        _ = GestureProcessor.shared.handleButtonEvent(upEvent, cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(upEvent)
 
         XCTAssertTrue(stopCalled, "Motion tap should stop when gesture is cancelled")
     }
@@ -421,7 +529,7 @@ final class GestureProcessorTests: XCTestCase {
         Options.shared.gestures.binding = [binding]
         GestureProcessor.shared.invalidateCache()
 
-        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down), cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down))
 
         XCTAssertFalse(GestureProcessor.shared.handleScrollEvent(makeCGScrollEvent(deltaAxis1: -5)),
                        "Scroll not consumed for movement-only binding")
@@ -432,7 +540,7 @@ final class GestureProcessorTests: XCTestCase {
         Options.shared.gestures.binding = [binding]
         GestureProcessor.shared.invalidateCache()
 
-        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down), cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down))
 
         XCTAssertTrue(GestureProcessor.shared.handleScrollEvent(makeCGScrollEvent(deltaAxis1: -1)),
                       "Scroll consumed when pending with scroll actions")
@@ -443,7 +551,7 @@ final class GestureProcessorTests: XCTestCase {
         Options.shared.gestures.binding = [binding]
         GestureProcessor.shared.invalidateCache()
 
-        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down), cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down))
 
         // Three ticks upward (negative axis1) → crosses threshold of 3
         for _ in 0..<3 {
@@ -451,7 +559,7 @@ final class GestureProcessorTests: XCTestCase {
         }
 
         // State should now be .active → trigger release is consumed
-        let result = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .up), cgEvent: makeCGMouseEvent())
+        let result = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .up))
         XCTAssertEqual(result, .consumed, "After scroll gesture fires, trigger release consumed (.active state)")
     }
 
@@ -465,7 +573,7 @@ final class GestureProcessorTests: XCTestCase {
         Options.shared.gestures.binding = [binding]
         GestureProcessor.shared.invalidateCache()
 
-        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down), cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down))
 
         // Small motion (below movement threshold) — should NOT fire movement action
         let motionEvent = makeCGMotionEvent(deltaX: 0, deltaY: -5)
@@ -478,7 +586,7 @@ final class GestureProcessorTests: XCTestCase {
 
         // State .active → trigger up is consumed
         XCTAssertEqual(
-            GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .up), cgEvent: makeCGMouseEvent()),
+            GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .up)),
             .consumed
         )
     }
@@ -488,7 +596,7 @@ final class GestureProcessorTests: XCTestCase {
         Options.shared.gestures.binding = [binding]
         GestureProcessor.shared.invalidateCache()
 
-        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down), cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down))
 
         for _ in 0..<3 {
             _ = GestureProcessor.shared.handleScrollEvent(makeCGScrollEvent(deltaAxis1: -1))
@@ -510,7 +618,7 @@ final class GestureProcessorTests: XCTestCase {
             stop: {}
         )
 
-        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down), cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down))
 
         XCTAssertFalse(motionTapStarted,
                        "Motion tap should NOT start when binding has no movement actions")
@@ -527,7 +635,7 @@ final class GestureProcessorTests: XCTestCase {
             stop: {}
         )
 
-        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down), cgEvent: makeCGMouseEvent())
+        _ = GestureProcessor.shared.handleButtonEvent(makeMouseEvent(code: 2, phase: .down))
 
         waitForExpectations(timeout: 1.0)
     }

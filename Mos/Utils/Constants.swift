@@ -128,7 +128,10 @@ class OPTIONS_BUTTONS_DEFAULT: Codable {
 // 手势
 class OPTIONS_GESTURES_DEFAULT: Codable {
     var binding: [GestureBinding] = [] {
-        didSet { Options.shared.saveOptions() }
+        // Gesture usage must be refreshed immediately so a Logitech trigger is
+        // diverted even when there is no ordinary button binding for that CID.
+        // markChanged also schedules the same persisted save as other groups.
+        didSet { Options.shared.markChanged(.gestures) }
     }
 }
 
