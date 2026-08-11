@@ -15,7 +15,7 @@ enum LogiUsageBootstrap {
 
     /// 订阅 Options 变更, 集中刷新 Logi 用量 (替代偏好面板各处手动 setUsage)
     static func installOptionsObservers() {
-        Options.shared.observe([.buttons, .scroll, .application]) { _ in
+        Options.shared.observe([.buttons, .gestures, .scroll, .application]) { _ in
             refreshAll()
         }
     }
@@ -24,19 +24,23 @@ enum LogiUsageBootstrap {
         // 1. Button bindings (直读 Options, 不依赖 ButtonUtils 缓存失效的订阅顺序)
         let buttonCodes: Set<UInt16> = Set(
             Options.shared.buttons.binding
-                .filter { $0.isEnabled && $0.triggerEvent.type == .mouse }
+                .filter { $0.isActionable && $0.triggerEvent.type == .mouse }
                 .map { $0.triggerEvent.code }
                 .filter { LogiCenter.shared.isLogiCode($0) }
         )
         LogiCenter.shared.setUsage(source: .buttonBinding, codes: buttonCodes)
 
-        // 2. Global scroll
+        // 2. Gesture bindings
+        let gestureCodes = gestureBindingCodes(from: Options.shared.gestures.binding)
+        LogiCenter.shared.setUsage(source: .gestureBinding, codes: gestureCodes)
+
+        // 3. Global scroll
         for role in ScrollRole.allCases {
             let codes = globalScrollCodes(role: role)
             LogiCenter.shared.setUsage(source: .globalScroll(role), codes: codes)
         }
 
-        // 3. App scroll
+        // 4. App scroll
         var currentPaths: Set<String> = []
         let apps = Options.shared.application.applications
         for i in 0..<apps.count {
@@ -47,13 +51,23 @@ enum LogiUsageBootstrap {
                 LogiCenter.shared.setUsage(source: .appScroll(key: app.path, role: role), codes: codes)
             }
         }
-        // 3b. 已移除 app 的用量清理
+        // 4b. 已移除 app 的用量清理
         for stalePath in lastPushedAppPaths.subtracting(currentPaths) {
             for role in ScrollRole.allCases {
                 LogiCenter.shared.setUsage(source: .appScroll(key: stalePath, role: role), codes: [])
             }
         }
         lastPushedAppPaths = currentPaths
+    }
+
+    /// Pure extraction seam used by tests and refreshAll.
+    static func gestureBindingCodes(from bindings: [GestureBinding]) -> Set<UInt16> {
+        return Set(
+            bindings
+                .filter { $0.isActionable && $0.triggerEvent.type == .mouse }
+                .map { $0.triggerEvent.code }
+                .filter { LogiCenter.shared.isLogiCode($0) }
+        )
     }
 
     private static func globalScrollCodes(role: ScrollRole) -> Set<UInt16> {

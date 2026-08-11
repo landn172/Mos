@@ -13,6 +13,12 @@ import Cocoa
 
 class GestureProcessor {
 
+    private struct ReplayContext {
+        let eventType: CGEventType
+        let buttonCode: UInt16
+        let cursorPosition: CGPoint
+    }
+
     static let shared = GestureProcessor()
     init() {
         NSLog("Module initialized: GestureProcessor")
@@ -26,7 +32,7 @@ class GestureProcessor {
 
     private enum State {
         case idle
-        case pending(binding: GestureBinding, savedCGEventType: CGEventType, savedButtonCode: UInt16, cursorPosition: CGPoint, accumulatedDX: Double, accumulatedDY: Double)
+        case pending(binding: GestureBinding, triggerDownEvent: InputEvent, replayContext: ReplayContext?, accumulatedDX: Double, accumulatedDY: Double)
         case active(binding: GestureBinding)
     }
 
@@ -50,13 +56,7 @@ class GestureProcessor {
     private func refreshCacheIfNeeded() {
         guard isDirty else { return }
         cachedBindings = Options.shared.gestures.binding
-            .filter { $0.isEnabled }
-            .sorted { lhs, rhs in
-                // modifier 数量多的排在前面 (更精确的匹配优先)
-                let lhsMods = lhs.triggerEvent.modifiers
-                let rhsMods = rhs.triggerEvent.modifiers
-                return lhsMods.nonzeroBitCount > rhsMods.nonzeroBitCount
-            }
+            .filter { $0.isActionable }
         isDirty = false
     }
 
@@ -64,16 +64,16 @@ class GestureProcessor {
 
     /// 处理按键/鼠标按下/抬起事件 (在 ButtonCore 中 InputProcessor 之前调用)
     /// - Returns: .consumed 表示事件已被手势系统处理, .passthrough 表示未匹配
-    func handleButtonEvent(_ event: InputEvent, cgEvent: CGEvent) -> InputResult {
+    func handleButtonEvent(_ event: InputEvent) -> InputResult {
         switch state {
         case .idle:
             guard event.phase == .down else { return .passthrough }
-            return handleDownInIdle(event: event, cgEvent: cgEvent)
+            return handleDownInIdle(event: event)
 
-        case .pending(let binding, let savedType, let savedCode, let cursorPos, let dx, let dy):
+        case .pending(let binding, let triggerDownEvent, let replayContext, let dx, let dy):
             if event.phase == .down {
                 // 另一个按键按下时取消手势, 回放原始点击
-                replayOriginalClick(eventType: savedType, buttonCode: savedCode, position: cursorPos)
+                replayOriginalClick(replayContext)
                 stopGestureTracking()
                 pendingScrollDY = 0
                 state = .idle
@@ -83,7 +83,9 @@ class GestureProcessor {
                 if event.type == binding.triggerEvent.type && event.code == binding.triggerEvent.code {
                     // 阈值未达到 → 回放原始点击
                     _ = dx; _ = dy
-                    replayOriginalClick(eventType: savedType, buttonCode: savedCode, position: cursorPos)
+                    if !executeTapBindingIfAvailable(for: triggerDownEvent) {
+                        replayOriginalClick(replayContext)
+                    }
                     stopGestureTracking()
                     pendingScrollDY = 0
                     state = .idle
@@ -111,7 +113,7 @@ class GestureProcessor {
     /// 处理鼠标运动事件 (由 MouseInteractionSessionController 的 gestureMotionHandler 调用)
     /// 仅当绑定有 movement 动作时才会触发 motion tap, 故此处无需额外检查
     func handleMotionEvent(_ event: CGEvent) {
-        guard case .pending(let binding, let savedType, let savedCode, let cursorPos, var dx, var dy) = state else {
+        guard case .pending(let binding, let triggerDownEvent, let replayContext, var dx, var dy) = state else {
             return
         }
         guard binding.hasAnyMovementAction else { return }
@@ -125,9 +127,8 @@ class GestureProcessor {
         // 更新 pending 状态中的累积值
         state = .pending(
             binding: binding,
-            savedCGEventType: savedType,
-            savedButtonCode: savedCode,
-            cursorPosition: cursorPos,
+            triggerDownEvent: triggerDownEvent,
+            replayContext: replayContext,
             accumulatedDX: dx,
             accumulatedDY: dy
         )
@@ -158,7 +159,7 @@ class GestureProcessor {
     /// - Returns: true 表示事件已被手势系统消费 (ScrollCore 应 return nil)
     func handleScrollEvent(_ event: CGEvent) -> Bool {
         switch state {
-        case .pending(let binding, _, _, _, _, _):
+        case .pending(let binding, _, _, _, _):
             guard binding.hasAnyScrollAction else { return false }
 
             // 使用 fixedPt 浮点值 (兼容平滑滚轮), 回退到整数行数
@@ -257,35 +258,43 @@ class GestureProcessor {
 
     // MARK: - Private Helpers
 
-    private func handleDownInIdle(event: InputEvent, cgEvent: CGEvent) -> InputResult {
+    private func handleDownInIdle(event: InputEvent) -> InputResult {
         refreshCacheIfNeeded()
 
         guard let binding = findMatchingBinding(for: event) else {
             return .passthrough
         }
 
-        // 记录光标位置 (CGEvent 坐标: 左上角为原点)
-        let cursorPosition = cgEvent.location
-
-        // 推算触发按键对应的 CGEventType (用于回放)
-        let savedCGEventType: CGEventType
-        switch event.type {
-        case .mouse:
-            switch event.code {
-            case 0:  savedCGEventType = .leftMouseDown
-            case 1:  savedCGEventType = .rightMouseDown
-            default: savedCGEventType = .otherMouseDown
+        // CGEvent 触发键未达阈值时需回放原始点击; HID++ 键没有对应的
+        // 系统 CGEvent，松开时只结束手势，不合成伪造点击。
+        let replayContext: ReplayContext?
+        switch event.source {
+        case .cgEvent(let cgEvent):
+            let eventType: CGEventType
+            switch event.type {
+            case .mouse:
+                switch event.code {
+                case 0:  eventType = .leftMouseDown
+                case 1:  eventType = .rightMouseDown
+                default: eventType = .otherMouseDown
+                }
+            case .keyboard:
+                eventType = .keyDown
             }
-        case .keyboard:
-            savedCGEventType = .keyDown
+            replayContext = ReplayContext(
+                eventType: eventType,
+                buttonCode: event.code,
+                cursorPosition: cgEvent.location
+            )
+        case .hidPP:
+            replayContext = nil
         }
 
         pendingScrollDY = 0
         state = .pending(
             binding: binding,
-            savedCGEventType: savedCGEventType,
-            savedButtonCode: event.code,
-            cursorPosition: cursorPosition,
+            triggerDownEvent: event,
+            replayContext: replayContext,
             accumulatedDX: 0,
             accumulatedDY: 0
         )
@@ -322,8 +331,26 @@ class GestureProcessor {
         MouseInteractionSessionController.shared.setGestureTracking(false)
     }
 
+    private func executeTapBindingIfAvailable(for downEvent: InputEvent) -> Bool {
+        guard let binding = ButtonUtils.shared.getBestMatchingBinding(
+            for: downEvent,
+            where: { $0.isActionable }
+        ) else { return false }
+
+        ShortcutExecutor.shared.execute(
+            named: binding.systemShortcutName,
+            binding: binding,
+            inputModifiers: downEvent.modifiers
+        )
+        return true
+    }
+
     /// 回放原始鼠标点击 (手势阈值未达到时, 恢复原始按键行为)
-    private func replayOriginalClick(eventType: CGEventType, buttonCode: UInt16, position: CGPoint) {
+    private func replayOriginalClick(_ context: ReplayContext?) {
+        guard let context = context else { return }
+        let eventType = context.eventType
+        let buttonCode = context.buttonCode
+        let position = context.cursorPosition
         guard let source = CGEventSource(stateID: .hidSystemState) else { return }
 
         // 确定 mouseButton 参数

@@ -170,8 +170,21 @@ struct RecordedEvent: Codable, Equatable {
     }
 
     func normalizedForButtonBinding(diagnosis: LogiButtonCaptureDiagnosis) -> RecordedEvent {
-        guard diagnosis.usesNativeEvents else { return self }
-        return standardMouseAliasTriggerIfAvailable() ?? self
+        let normalizedTrigger = diagnosis.usesNativeEvents
+            ? standardMouseAliasTriggerIfAvailable() ?? self
+            : self
+        return normalizedTrigger.normalizedForMatching
+    }
+
+    /// Drop state flags (Caps Lock, numeric pad, etc.) that matching already ignores.
+    /// Keeping them in persisted triggers creates visually identical duplicate bindings.
+    var normalizedForMatching: RecordedEvent {
+        return RecordedEvent(
+            type: type,
+            code: code,
+            modifiers: modifiers & UInt(KeyCode.modifiersMask),
+            deviceFilter: deviceFilter
+        )
     }
 
     // MARK: - 匹配方法
@@ -236,7 +249,7 @@ struct RecordedEvent: Codable, Equatable {
     static func == (lhs: RecordedEvent, rhs: RecordedEvent) -> Bool {
         return lhs.type == rhs.type &&
                lhs.code == rhs.code &&
-               lhs.modifiers == rhs.modifiers
+               lhs.normalizedForMatching.modifiers == rhs.normalizedForMatching.modifiers
     }
 }
 
@@ -299,6 +312,16 @@ struct ButtonBinding: Codable, Equatable {
     /// 是否为自定义绑定
     var isCustomBinding: Bool {
         return systemShortcutName.hasPrefix("custom::")
+    }
+
+    /// Only an enabled rule with an actual action reserves its trigger during
+    /// recording. A newly-created "No Action" row must remain reusable.
+    var isActionable: Bool {
+        return isEnabled && hasPersistentAction
+    }
+
+    var hasPersistentAction: Bool {
+        return openTarget != nil || !systemShortcutName.isEmpty
     }
 
     // MARK: - 初始化
@@ -506,10 +529,6 @@ enum ButtonBindingReplacement {
 }
 
 private extension ButtonBinding {
-    var hasPersistentAction: Bool {
-        return openTarget != nil || !systemShortcutName.isEmpty
-    }
-
     func mergingActionFromDuplicateIfNeeded(in bindings: [ButtonBinding]) -> ButtonBinding {
         guard !hasPersistentAction else { return self }
         guard let donor = bindings.first(where: { binding in

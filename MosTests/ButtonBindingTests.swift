@@ -7,6 +7,182 @@ private final class ShortcutMenuTestTarget: NSObject {
 
 final class ButtonBindingTests: XCTestCase {
 
+    func testEmptyButtonBindingDoesNotReserveTriggerForRecording() {
+        let trigger = RecordedEvent(type: .mouse, code: 2208, modifiers: 0, deviceFilter: nil)
+        let binding = ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "",
+            isEnabled: false
+        )
+
+        XCTAssertFalse(binding.isActionable)
+    }
+
+    func testEnabledButtonBindingWithActionReservesTriggerForRecording() {
+        let trigger = RecordedEvent(type: .mouse, code: 2208, modifiers: 0, deviceFilter: nil)
+        let binding = ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "missionControl",
+            isEnabled: true
+        )
+
+        XCTAssertTrue(binding.isActionable)
+    }
+
+    func testExistingUnboundButtonStillCausesDuplicateRecordingFeedback() {
+        let trigger = RecordedEvent(type: .mouse, code: 2208, modifiers: 0, deviceFilter: nil)
+        let emptyButton = ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "",
+            isEnabled: false
+        )
+
+        XCTAssertTrue(PreferencesButtonsViewController.hasButtonBinding(
+            with: trigger,
+            buttonBindings: [emptyButton]
+        ))
+    }
+
+    func testOrphanGestureDoesNotCauseButtonRecordingDuplicateFeedback() {
+        let trigger = RecordedEvent(type: .mouse, code: 2208, modifiers: 0, deviceFilter: nil)
+        _ = GestureBinding(
+            triggerEvent: trigger,
+            rightAction: "moveSpaceRight"
+        )
+
+        XCTAssertFalse(PreferencesButtonsViewController.hasButtonBinding(
+            with: trigger,
+            buttonBindings: []
+        ))
+    }
+
+    func testPreferredSelectionRowKeepsDeleteButtonTargetValid() {
+        XCTAssertNil(PreferencesButtonsViewController.preferredSelectionRow(
+            rowCount: 0,
+            preferredRow: 0
+        ))
+        XCTAssertEqual(PreferencesButtonsViewController.preferredSelectionRow(
+            rowCount: 3,
+            preferredRow: 3
+        ), 2)
+        XCTAssertEqual(PreferencesButtonsViewController.preferredSelectionRow(
+            rowCount: 3,
+            preferredRow: -1
+        ), 0)
+    }
+
+    func testButtonsStoryboardSupportsInlineGesturesAndMinusDeletion() {
+        let previousButtons = Options.shared.buttons.binding
+        let previousGestures = Options.shared.gestures.binding
+        defer {
+            Options.shared.buttons.binding = previousButtons
+            Options.shared.gestures.binding = previousGestures
+        }
+
+        Options.shared.buttons.binding = [ButtonBinding(
+            triggerEvent: RecordedEvent(type: .mouse, code: 3, modifiers: 0, deviceFilter: nil),
+            systemShortcutName: "missionControl",
+            isEnabled: true
+        )]
+        Options.shared.gestures.binding = []
+
+        let controller = makeButtonsStoryboardController()
+        XCTAssertTrue(controller.tableFoot.subviews.compactMap({ $0 as? NSSegmentedControl }).isEmpty)
+        XCTAssertLessThan(controller.addButton.frame.minX, 40)
+        XCTAssertLessThan(controller.delButton.frame.maxX, 80)
+        XCTAssertTrue(controller.delButton.isEnabled)
+
+        let centerInRoot = controller.delButton.convert(
+            NSPoint(x: controller.delButton.bounds.midX, y: controller.delButton.bounds.midY),
+            to: controller.view
+        )
+        let hitView = controller.view.hitTest(centerInRoot)
+        XCTAssertTrue(hitView === controller.delButton || hitView?.isDescendant(of: controller.delButton) == true)
+
+        guard let cell = controller.tableView.view(
+            atColumn: 0,
+            row: 0,
+            makeIfNecessary: true
+        ) as? ButtonTableCellView,
+        let disclosure = descendant(
+            identifiedBy: "buttonGestureDisclosure",
+            in: cell
+        ) as? NSButton else {
+            return XCTFail("Button row disclosure was not installed")
+        }
+        cell.layoutSubtreeIfNeeded()
+
+        let disclosureFrame = disclosure.convert(disclosure.bounds, to: cell)
+        let keyFrame = cell.keyDisplayContainerView.convert(cell.keyDisplayContainerView.bounds, to: cell)
+        XCTAssertGreaterThanOrEqual(keyFrame.minX, disclosureFrame.maxX)
+        XCTAssertEqual(
+            controller.tableView(controller.tableView, heightOfRow: 0),
+            ButtonTableCellView.collapsedRowHeight
+        )
+
+        disclosure.performClick(nil)
+        controller.view.layoutSubtreeIfNeeded()
+
+        guard let expandedCell = controller.tableView.view(
+            atColumn: 0,
+            row: 0,
+            makeIfNecessary: true
+        ) as? ButtonTableCellView,
+        let editor = controller.tableView.view(
+            atColumn: 0,
+            row: 1,
+            makeIfNecessary: true
+        ) as? GestureTableCellView else {
+            return XCTFail("Inline gesture editor row was not installed")
+        }
+        XCTAssertEqual(controller.numberOfRows(in: controller.tableView), 2)
+        XCTAssertEqual(
+            controller.tableView(controller.tableView, heightOfRow: 0),
+            ButtonTableCellView.collapsedRowHeight
+        )
+        XCTAssertEqual(
+            controller.tableView(controller.tableView, heightOfRow: 1),
+            GestureTableCellView.inlineEditorHeight
+        )
+        XCTAssertNotNil(descendant(identifiedBy: "buttonGestureDisclosure", in: expandedCell))
+        XCTAssertEqual(descendants(of: NSPopUpButton.self, in: editor).count, 6)
+
+        controller.delButton.performClick(nil)
+        XCTAssertEqual(controller.numberOfRows(in: controller.tableView), 0)
+        XCTAssertTrue(Options.shared.buttons.binding.isEmpty)
+    }
+
+    private func makeButtonsStoryboardController() -> PreferencesButtonsViewController {
+        let storyboard = NSStoryboard(
+            name: "Main",
+            bundle: Bundle(for: PreferencesButtonsViewController.self)
+        )
+        guard let controller = storyboard.instantiateController(
+            withIdentifier: NSStoryboard.SceneIdentifier("buttons")
+        ) as? PreferencesButtonsViewController else {
+            fatalError("Could not instantiate the Buttons preferences controller")
+        }
+        _ = controller.view
+        controller.view.layoutSubtreeIfNeeded()
+        return controller
+    }
+
+    private func descendant(identifiedBy identifier: String, in root: NSView) -> NSView? {
+        if root.identifier?.rawValue == identifier { return root }
+        for child in root.subviews {
+            if let match = descendant(identifiedBy: identifier, in: child) { return match }
+        }
+        return nil
+    }
+
+    private func descendants<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        var matches = root is T ? [root as! T] : []
+        for child in root.subviews {
+            matches.append(contentsOf: descendants(of: type, in: child))
+        }
+        return matches
+    }
+
     private func makeResolvedPresentation(
         shortcut: SystemShortcut.Shortcut? = nil,
         customBindingName: String? = nil,

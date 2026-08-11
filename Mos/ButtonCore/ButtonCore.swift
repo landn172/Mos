@@ -59,7 +59,7 @@ class ButtonCore {
         let mosEvent = InputEvent(fromCGEvent: event)
 
         // 手势处理 (优先于 ButtonBinding 处理)
-        let gestureResult = GestureProcessor.shared.handleButtonEvent(mosEvent, cgEvent: event)
+        let gestureResult = GestureProcessor.shared.handleButtonEvent(mosEvent)
         if gestureResult == .consumed {
             return nil
         }

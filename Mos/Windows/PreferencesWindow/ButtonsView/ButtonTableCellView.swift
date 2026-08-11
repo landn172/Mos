@@ -11,6 +11,7 @@ import Cocoa
 
 class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
     private static let appearanceChangedNotification = NSNotification.Name("AppleInterfaceThemeChangedNotification")
+    static let collapsedRowHeight: CGFloat = 44
 
     // MARK: - IBOutlets
     @IBOutlet weak var keyDisplayContainerView: NSView!
@@ -19,6 +20,7 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
     // MARK: - UI Components
     private var keyPreview: KeyPreview!
     private var dashedLineLayer: CAShapeLayer?
+    private var disclosureButton: NSButton?
     private let actionDisplayResolver = ActionDisplayResolver()
     private let actionDisplayRenderer = ActionDisplayRenderer()
 
@@ -45,6 +47,7 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
     private var onDeleteRequested: (() -> Void)?
     private var onCustomShortcutRecorded: ((String) -> Void)?
     private var onBindingUpdated: ((ButtonBinding) -> Void)?
+    private var onDisclosureToggle: (() -> Void)?
     /// 当用户从 PopUpButton 菜单选择 "打开…" 时触发,
     /// 由 PreferencesButtonsViewController 弹出 OpenTargetConfigPopover.
     private var onOpenTargetSelectionRequested: (() -> Void)?
@@ -90,6 +93,8 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
         onCustomShortcutRecorded: @escaping (String) -> Void,
         onOpenTargetSelectionRequested: @escaping () -> Void,
         onDeleteRequested: @escaping () -> Void,
+        isExpanded: Bool = false,
+        onDisclosureToggle: @escaping () -> Void = {},
         onBindingUpdated: @escaping (ButtonBinding) -> Void = { _ in }
     ) {
         // 保存回调
@@ -98,11 +103,18 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
         self.onCustomShortcutRecorded = onCustomShortcutRecorded
         self.onOpenTargetSelectionRequested = onOpenTargetSelectionRequested
         self.onBindingUpdated = onBindingUpdated
+        self.onDisclosureToggle = onDisclosureToggle
         // 清理可能残留的录制状态 (cell 复用时)
         customRecorder.stopRecording()
         isCustomRecordingActive = false
         self.currentBinding = binding
 
+        setupDisclosureIfNeeded()
+        disclosureButton?.title = isExpanded ? "▼" : "▶"
+        disclosureButton?.setAccessibilityLabel(NSLocalizedString(
+            isExpanded ? "collapse" : "expand",
+            comment: "Button gesture disclosure accessibility label"
+        ))
         // 保存原始背景色（首次或复用时）
         if originalRowBackgroundColor == nil, let rowView = self.superview as? NSTableRowView {
             originalRowBackgroundColor = rowView.backgroundColor
@@ -127,6 +139,41 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
 
         // 订阅 Logitech session / reporting 通知, 保证设备状态变化时自动刷新
         registerConflictObservers()
+    }
+
+    private func setupDisclosureIfNeeded() {
+        guard disclosureButton == nil,
+              let keyBox = keyDisplayContainerView.superview,
+              let headerContent = keyBox.superview,
+              headerContent.superview?.superview === self else { return }
+
+        // Reserve a compact leading gutter for the disclosure triangle and move
+        // the existing key preview to the right without changing its internals.
+        for constraint in headerContent.constraints where
+            (constraint.firstItem as? NSView) === keyBox && constraint.firstAttribute == .leading {
+            constraint.constant = 32
+        }
+
+        let disclosure = NSButton(title: "▶", target: self, action: #selector(toggleDisclosure(_:)))
+        disclosure.identifier = NSUserInterfaceItemIdentifier("buttonGestureDisclosure")
+        disclosure.isBordered = false
+        disclosure.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        if #available(macOS 10.14, *) {
+            disclosure.contentTintColor = NSColor.secondaryLabelColor
+        }
+        disclosure.translatesAutoresizingMaskIntoConstraints = false
+        headerContent.addSubview(disclosure)
+        NSLayoutConstraint.activate([
+            disclosure.leadingAnchor.constraint(equalTo: headerContent.leadingAnchor, constant: 8),
+            disclosure.centerYAnchor.constraint(equalTo: headerContent.centerYAnchor),
+            disclosure.widthAnchor.constraint(equalToConstant: 16),
+            disclosure.heightAnchor.constraint(equalToConstant: 22),
+        ])
+        disclosureButton = disclosure
+    }
+
+    @objc private func toggleDisclosure(_ sender: NSButton) {
+        onDisclosureToggle?()
     }
 
     deinit {

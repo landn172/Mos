@@ -194,15 +194,21 @@ struct GestureBinding: Codable, Equatable {
     // MARK: - 能力查询
 
     var hasAnyMovementAction: Bool {
-        return upAction != nil || downAction != nil || leftAction != nil || rightAction != nil
+        return [upAction, downAction, leftAction, rightAction]
+            .contains { !($0?.isEmpty ?? true) }
     }
 
     var hasAnyScrollAction: Bool {
-        return scrollUpAction != nil || scrollDownAction != nil
+        return [scrollUpAction, scrollDownAction]
+            .contains { !($0?.isEmpty ?? true) }
     }
 
     var hasAnyAction: Bool {
         return hasAnyMovementAction || hasAnyScrollAction
+    }
+
+    var isActionable: Bool {
+        return isEnabled && hasAnyAction
     }
 
     // MARK: - Equatable

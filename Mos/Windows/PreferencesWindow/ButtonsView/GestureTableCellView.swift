@@ -10,9 +10,9 @@ import Cocoa
 
 class GestureTableCellView: NSTableCellView, NSMenuDelegate {
 
-    // MARK: - UI Components
+    static let inlineEditorHeight: CGFloat = 142
 
-    private var keyPreview: KeyPreview!
+    // MARK: - UI Components
 
     // Movement popups (4 directions: ↑↓←→)
     private var upPopUp:    NSPopUpButton!
@@ -31,7 +31,6 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
         .up: nil, .down: nil, .left: nil, .right: nil,
     ]
 
-    /// Per-direction current scroll action identifier (nil = unbound)
     private var currentScrollActions: [GestureDirection: String?] = [
         .up: nil, .down: nil,
     ]
@@ -39,13 +38,9 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
     // MARK: - Callbacks
 
     private var onMovementActionChanged: ((GestureDirection, SystemShortcut.Shortcut?) -> Void)?
-    private var onScrollActionChanged:   ((GestureDirection, SystemShortcut.Shortcut?) -> Void)?
-    private var onDeleteRequested: (() -> Void)?
-
+    private var onScrollActionChanged: ((GestureDirection, SystemShortcut.Shortcut?) -> Void)?
     // MARK: - Tags
     // Movement popup tags match GestureDirection.allCases index: up=0, down=1, left=2, right=3
-    // Scroll popup tags: scrollUp=10, scrollDown=11
-
     private static let tagForDirection: [GestureDirection: Int] = {
         var map: [GestureDirection: Int] = [:]
         for (index, direction) in GestureDirection.allCases.enumerated() {
@@ -53,8 +48,7 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
         }
         return map
     }()
-
-    private static let scrollTagUp   = 10
+    private static let scrollTagUp = 10
     private static let scrollTagDown = 11
 
     private func direction(forMovementTag tag: Int) -> GestureDirection? {
@@ -74,16 +68,16 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
 
     private func scrollPopUp(for direction: GestureDirection) -> NSPopUpButton? {
         switch direction {
-        case .up:   return scrollUpPopUp
+        case .up: return scrollUpPopUp
         case .down: return scrollDownPopUp
-        default:    return nil
+        default: return nil
         }
     }
 
     // MARK: - Initialization
 
     override init(frame frameRect: NSRect) {
-        super.init(frame: .zero)
+        super.init(frame: frameRect)
         setupLayout()
     }
 
@@ -94,22 +88,6 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
     // MARK: - Layout
 
     private func setupLayout() {
-        // Right-click context menu for deletion
-        let contextMenu = NSMenu()
-        let deleteItem = NSMenuItem(
-            title: NSLocalizedString("delete", comment: ""),
-            action: #selector(deleteGesture(_:)),
-            keyEquivalent: ""
-        )
-        deleteItem.target = self
-        contextMenu.addItem(deleteItem)
-        self.menu = contextMenu
-
-        // --- KeyPreview ---
-        keyPreview = KeyPreview()
-        keyPreview.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(keyPreview)
-
         // --- Movement section ---
         let movementSection = makeSectionView(
             title: NSLocalizedString("gestureMovement", comment: ""),
@@ -118,7 +96,6 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
         movementSection.translatesAutoresizingMaskIntoConstraints = false
         addSubview(movementSection)
 
-        // --- Scroll section ---
         let scrollSection = makeSectionView(
             title: NSLocalizedString("gestureScroll", comment: ""),
             content: makeScrollStack()
@@ -126,17 +103,9 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
         scrollSection.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollSection)
 
-        // --- Auto Layout ---
         NSLayoutConstraint.activate([
-            // KeyPreview: left-anchored, vertically centered
-            keyPreview.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            keyPreview.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            // Movement section: right of keyPreview, vertically centered
-            movementSection.leadingAnchor.constraint(equalTo: centerXAnchor, constant: -120),
+            movementSection.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 30),
             movementSection.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            // Scroll section: right of movement section, vertically centered
             scrollSection.leadingAnchor.constraint(equalTo: movementSection.trailingAnchor, constant: 16),
             scrollSection.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
             scrollSection.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -182,7 +151,6 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
         return stack
     }
 
-    /// Vertical stack of 2 scroll direction rows (↑↓).
     private func makeScrollStack() -> NSView {
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -199,7 +167,7 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
         let popup = NSPopUpButton(frame: .zero, pullsDown: false)
         popup.translatesAutoresizingMaskIntoConstraints = false
         popup.tag = GestureTableCellView.tagForDirection[direction] ?? 0
-        popup.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        popup.widthAnchor.constraint(equalToConstant: 130).isActive = true
 
         switch direction {
         case .up:    upPopUp    = popup
@@ -211,20 +179,17 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
         return makeDirectionRow(arrowSymbol: direction.arrowSymbol, popup: popup)
     }
 
-    /// Single horizontal row for a scroll direction: [arrow label] [popup]
     private func makeScrollRow(for direction: GestureDirection) -> NSView {
         let popup = NSPopUpButton(frame: .zero, pullsDown: false)
         popup.translatesAutoresizingMaskIntoConstraints = false
-        popup.tag = direction == .up ? GestureTableCellView.scrollTagUp
-                                     : GestureTableCellView.scrollTagDown
-        popup.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        popup.tag = direction == .up ? Self.scrollTagUp : Self.scrollTagDown
+        popup.widthAnchor.constraint(equalToConstant: 130).isActive = true
 
-        switch direction {
-        case .up:   scrollUpPopUp   = popup
-        case .down: scrollDownPopUp = popup
-        default:    break
+        if direction == .up {
+            scrollUpPopUp = popup
+        } else {
+            scrollDownPopUp = popup
         }
-
         return makeDirectionRow(arrowSymbol: direction.arrowSymbol, popup: popup)
     }
 
@@ -259,32 +224,23 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
     func configure(
         with binding: GestureBinding,
         onMovementActionChanged: @escaping (GestureDirection, SystemShortcut.Shortcut?) -> Void,
-        onScrollActionChanged: @escaping (GestureDirection, SystemShortcut.Shortcut?) -> Void,
-        onDeleteRequested: @escaping () -> Void
+        onScrollActionChanged: @escaping (GestureDirection, SystemShortcut.Shortcut?) -> Void
     ) {
         self.onMovementActionChanged = onMovementActionChanged
-        self.onScrollActionChanged   = onScrollActionChanged
-        self.onDeleteRequested       = onDeleteRequested
+        self.onScrollActionChanged = onScrollActionChanged
 
         // Update movement state cache
         currentActions[.up]    = binding.upAction
         currentActions[.down]  = binding.downAction
         currentActions[.left]  = binding.leftAction
         currentActions[.right] = binding.rightAction
-
-        // Update scroll state cache
-        currentScrollActions[.up]   = binding.scrollUpAction
+        currentScrollActions[.up] = binding.scrollUpAction
         currentScrollActions[.down] = binding.scrollDownAction
-
-        // KeyPreview
-        keyPreview.update(from: binding.triggerEvent.displayComponents, status: .normal)
 
         // Build movement menus
         for direction in GestureDirection.allCases {
             setupMovementPopUp(movementPopUp(for: direction), direction: direction, actionName: binding.action(for: direction))
         }
-
-        // Build scroll menus
         for direction in [GestureDirection.up, .down] {
             if let popup = scrollPopUp(for: direction) {
                 setupScrollPopUp(popup, direction: direction, actionName: binding.scrollAction(for: direction))
@@ -306,7 +262,12 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
     private func setupScrollPopUp(_ popup: NSPopUpButton, direction: GestureDirection, actionName: String?) {
         let menu = NSMenu()
         menu.delegate = self
-        ShortcutManager.buildShortcutMenu(into: menu, target: self, action: #selector(scrollShortcutSelected(_:)), showLogiActions: false)
+        ShortcutManager.buildShortcutMenu(
+            into: menu,
+            target: self,
+            action: #selector(scrollShortcutSelected(_:)),
+            showLogiActions: false
+        )
         disableKeyEquivalents(in: menu)
         popup.menu = menu
         refreshDisplay(for: popup, actionName: actionName)
@@ -343,7 +304,6 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
 
     @objc private func scrollShortcutSelected(_ sender: NSMenuItem) {
         guard let popup = findPopUpInScroll(containing: sender) else { return }
-
         if sender.representedObject as? String == "__custom__" { return }
 
         let direction: GestureDirection = popup === scrollUpPopUp ? .up : .down
@@ -351,10 +311,6 @@ class GestureTableCellView: NSTableCellView, NSMenuDelegate {
         currentScrollActions[direction] = shortcut?.identifier
         refreshDisplay(for: popup, actionName: shortcut?.identifier)
         onScrollActionChanged?(direction, shortcut)
-    }
-
-    @objc private func deleteGesture(_ sender: NSMenuItem) {
-        onDeleteRequested?()
     }
 
     // MARK: - PopUp Lookup
@@ -403,7 +359,7 @@ extension GestureTableCellView {
            let direction = direction(forMovementTag: ownerPopup.tag) {
             currentActionName = currentActions[direction]
         } else if let ownerPopup = [scrollUpPopUp, scrollDownPopUp]
-                .first(where: { $0?.menu === menu }) {
+            .first(where: { $0?.menu === menu }) {
             let direction: GestureDirection = ownerPopup === scrollUpPopUp ? .up : .down
             currentActionName = currentScrollActions[direction]
         } else {

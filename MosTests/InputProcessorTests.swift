@@ -51,6 +51,48 @@ final class InputProcessorTests: XCTestCase {
         XCTAssertEqual(result, .consumed)
     }
 
+    func testLogiBridgeAllowsNamedActionForM720BackButton() {
+        let trigger = RecordedEvent(
+            type: .mouse,
+            code: 1006,
+            modifiers: 0,
+            displayComponents: ["Back", "[Logi]"],
+            deviceFilter: nil
+        )
+        Options.shared.buttons.binding = [ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "mouseLeftClick",
+            isEnabled: true
+        )]
+        ButtonUtils.shared.invalidateCache()
+
+        var observedTypes: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedTypes.append(event.type)
+        }
+
+        let down = InputEvent(
+            type: .mouse,
+            code: 1006,
+            modifiers: [],
+            phase: .down,
+            source: .hidPP,
+            device: nil
+        )
+        let up = InputEvent(
+            type: .mouse,
+            code: 1006,
+            modifiers: [],
+            phase: .up,
+            source: .hidPP,
+            device: nil
+        )
+
+        XCTAssertEqual(LogiIntegrationBridge.shared.dispatchLogiButtonEvent(down), .consumed)
+        XCTAssertEqual(LogiIntegrationBridge.shared.dispatchLogiButtonEvent(up), .consumed)
+        XCTAssertEqual(observedTypes, [.leftMouseDown, .leftMouseUp])
+    }
+
     func testProcess_upEvent_consumedViaActiveBindings() {
         let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil)
         let binding = ButtonBinding(triggerEvent: trigger, systemShortcutName: "custom::56:0", isEnabled: true)

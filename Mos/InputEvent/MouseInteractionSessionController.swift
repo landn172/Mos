@@ -279,6 +279,7 @@ final class MouseInteractionSessionController {
     private func handleMotionTapEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             InputProcessor.shared.clearActiveBindings()
+            GestureProcessor.shared.clearState()
             return Unmanaged.passUnretained(event)
         }
 

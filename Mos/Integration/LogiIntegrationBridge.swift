@@ -26,6 +26,12 @@ final class LogiIntegrationBridge: LogiExternalBridge {
             return .consumed
         }
 
+        // Gesture matching shares the same state machine as CGEvent buttons.
+        // HID++ supplies the trigger down/up while the motion tap supplies XY deltas.
+        if GestureProcessor.shared.handleButtonEvent(event) == .consumed {
+            return .consumed
+        }
+
         // Probe for logi* binding; the session executes the action so the
         // hardware action stays scoped to the originating device (no global
         // activeBindings registration).
