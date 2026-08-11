@@ -8,16 +8,23 @@
 
 import Cocoa
 
-// MARK: - ViewMode
+private enum ButtonsTableRow {
+    case button(Int)
+    case gestureEditor(Int)
+}
 
-private enum ViewMode {
-    case bindings
-    case gestures
+/// A tracking-area host must not become an invisible click shield for controls
+/// underneath it. `NSTrackingArea` continues to receive enter/exit events even
+/// though hit testing passes through to the actual control.
+private final class MouseTrackingPassthroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        return nil
+    }
 }
 
 // MARK: - PreferencesButtonsViewController
 
-class PreferencesButtonsViewController: NSViewController {
+class PreferencesButtonsViewController: NSViewController, NSGestureRecognizerDelegate {
 
     // MARK: - Recorder
     private var recorder = KeyRecorder()
@@ -25,10 +32,9 @@ class PreferencesButtonsViewController: NSViewController {
     // MARK: - Data
     private var buttonBindings: [ButtonBinding] = []
     private var gestureBindings: [GestureBinding] = []
+    private var selectedRuleID: UUID?
+    private var expandedButtonIDs: Set<UUID> = []
     private var currentOpenTargetPopover: OpenTargetConfigPopover?
-
-    // MARK: - Mode
-    private var currentMode: ViewMode = .bindings
 
     // MARK: - UI Elements
     // 表格
@@ -41,11 +47,7 @@ class PreferencesButtonsViewController: NSViewController {
     @IBOutlet weak var addButton: NSButton!
     @IBOutlet weak var delButton: NSButton!
 
-    // 模式切换
-    private var segmentedControl: NSSegmentedControl!
-
-    // 手势 Cell 标识
-    private static let gestureCellIdentifier = NSUserInterfaceItemIdentifier("gestureCellView")
+    private static let inlineGestureCellIdentifier = NSUserInterfaceItemIdentifier("inlineGestureEditor")
 
     // Logi HID 活动指示器 (底部右下角 spinner, 仅与 UI 呈现相关, 不参与业务逻辑判定)
     @IBOutlet weak var activityIndicator: NSProgressIndicator!
@@ -78,7 +80,14 @@ class PreferencesButtonsViewController: NSViewController {
         recorder.delegate = self
         tableView.delegate = self
         tableView.dataSource = self
-        setupSegmentedControl()
+        tableView.allowsMultipleSelection = false
+        let rowSelectionRecognizer = NSClickGestureRecognizer(
+            target: self,
+            action: #selector(handleTableClick(_:))
+        )
+        rowSelectionRecognizer.delegate = self
+        rowSelectionRecognizer.delaysPrimaryMouseButtonEvents = false
+        tableView.addGestureRecognizer(rowSelectionRecognizer)
         loadOptionsToView()
         // 指示器: tooltip + 订阅 Manager 活动状态变化通知
         setupActivityIndicator()
@@ -105,58 +114,6 @@ class PreferencesButtonsViewController: NSViewController {
         activityPopover?.performClose(nil)
     }
 
-    // MARK: - Segmented Control Setup
-
-    private func setupSegmentedControl() {
-        let labels = [
-            NSLocalizedString("bindings", comment: ""),
-            NSLocalizedString("gestures", comment: ""),
-        ]
-        segmentedControl = NSSegmentedControl(
-            labels: labels,
-            trackingMode: .selectOne,
-            target: self,
-            action: #selector(segmentChanged(_:))
-        )
-        segmentedControl.selectedSegment = 0
-        segmentedControl.translatesAutoresizingMaskIntoConstraints = false
-        tableFoot.addSubview(segmentedControl)
-
-        // Move +/- buttons to the trailing edge so they don't overlap the segmented control.
-        // The storyboard placed addButton at leading+6 and delButton immediately after it.
-        // Deactivate those conflicting constraints before adding new trailing ones.
-        for constraint in tableFoot.constraints {
-            let firstView  = constraint.firstItem  as? NSView
-            let secondView = constraint.secondItem as? NSView
-            let touchesButton = (firstView === addButton || firstView === delButton ||
-                                 secondView === addButton || secondView === delButton)
-            if touchesButton {
-                constraint.isActive = false
-            }
-        }
-
-        NSLayoutConstraint.activate([
-            // Segmented control: leading
-            segmentedControl.leadingAnchor.constraint(equalTo: tableFoot.leadingAnchor, constant: 8),
-            segmentedControl.centerYAnchor.constraint(equalTo: tableFoot.centerYAnchor),
-
-            // Delete button: trailing edge
-            delButton.trailingAnchor.constraint(equalTo: tableFoot.trailingAnchor, constant: -6),
-            delButton.centerYAnchor.constraint(equalTo: tableFoot.centerYAnchor),
-
-            // Add button: immediately to the left of delete button
-            addButton.trailingAnchor.constraint(equalTo: delButton.leadingAnchor, constant: -2),
-            addButton.centerYAnchor.constraint(equalTo: tableFoot.centerYAnchor),
-        ])
-    }
-
-    @objc private func segmentChanged(_ sender: NSSegmentedControl) {
-        currentMode = sender.selectedSegment == 0 ? .bindings : .gestures
-        tableView.reloadData()
-        toggleNoDataHint()
-        updateDelButtonState()
-    }
-
     // MARK: - 添加/删除
 
     @IBAction func addItemClick(_ sender: NSButton) {
@@ -164,16 +121,26 @@ class PreferencesButtonsViewController: NSViewController {
     }
 
     @IBAction func removeItemClick(_ sender: NSButton) {
-        guard tableView.selectedRow != -1 else { return }
-        switch currentMode {
-        case .bindings:
-            let binding = buttonBindings[tableView.selectedRow]
-            removeButtonBinding(id: binding.id)
-        case .gestures:
-            let binding = gestureBindings[tableView.selectedRow]
-            removeGestureBinding(id: binding.id)
-        }
+        guard let id = selectedRuleID,
+              buttonBindings.contains(where: { $0.id == id }) else { return }
+        removeButtonBinding(id: id)
         updateDelButtonState()
+    }
+
+    @objc private func handleTableClick(_ recognizer: NSClickGestureRecognizer) {
+        let row = tableView.row(at: recognizer.location(in: tableView))
+        guard tableRows.indices.contains(row),
+              case .button = tableRows[row] else { return }
+        selectedRuleID = ruleID(at: row)
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        updateDelButtonState()
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: NSGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: NSGestureRecognizer
+    ) -> Bool {
+        return true
     }
 }
 
@@ -185,6 +152,7 @@ extension PreferencesButtonsViewController {
         buttonBindings = Options.shared.buttons.binding
         gestureBindings = Options.shared.gestures.binding
         tableView.reloadData()
+        selectRowIfAvailable()
         toggleNoDataHint()
     }
 
@@ -201,7 +169,65 @@ extension PreferencesButtonsViewController {
     }
 
     func updateDelButtonState() {
-        delButton.isEnabled = tableView.selectedRow != -1
+        guard let selectedRuleID else {
+            delButton.isEnabled = false
+            return
+        }
+        delButton.isEnabled = buttonBindings.contains { $0.id == selectedRuleID }
+    }
+
+    private func selectRowIfAvailable(preferredRow: Int = 0) {
+        guard let row = Self.preferredSelectionRow(
+            rowCount: buttonBindings.count,
+            preferredRow: preferredRow
+        ) else {
+            selectedRuleID = nil
+            tableView.deselectAll(nil)
+            updateDelButtonState()
+            return
+        }
+        selectedRuleID = buttonBindings[row].id
+        let tableRow = tableRowIndex(forButtonIndex: row)
+        tableView.selectRowIndexes(IndexSet(integer: tableRow), byExtendingSelection: false)
+        updateDelButtonState()
+    }
+
+    private func ruleID(at row: Int) -> UUID? {
+        guard tableRows.indices.contains(row),
+              case .button(let buttonIndex) = tableRows[row],
+              buttonBindings.indices.contains(buttonIndex) else { return nil }
+        return buttonBindings[buttonIndex].id
+    }
+
+    private func selectRule(id: UUID) {
+        guard let buttonIndex = buttonBindings.firstIndex(where: { $0.id == id }) else { return }
+        let row = tableRowIndex(forButtonIndex: buttonIndex)
+        selectedRuleID = id
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        updateDelButtonState()
+    }
+
+    static func preferredSelectionRow(rowCount: Int, preferredRow: Int) -> Int? {
+        guard rowCount > 0 else { return nil }
+        return min(max(preferredRow, 0), rowCount - 1)
+    }
+
+    private var tableRows: [ButtonsTableRow] {
+        var rows: [ButtonsTableRow] = []
+        for (index, binding) in buttonBindings.enumerated() {
+            rows.append(.button(index))
+            if expandedButtonIDs.contains(binding.id) {
+                rows.append(.gestureEditor(index))
+            }
+        }
+        return rows
+    }
+
+    private func tableRowIndex(forButtonIndex buttonIndex: Int) -> Int {
+        return tableRows.firstIndex {
+            if case .button(buttonIndex) = $0 { return true }
+            return false
+        } ?? 0
     }
 
     private func setupRecordButtonCallback() {
@@ -224,6 +250,7 @@ extension PreferencesButtonsViewController {
         let binding = ButtonBinding(triggerEvent: recordedEvent, systemShortcutName: "", isEnabled: false)
         buttonBindings.append(binding)
         tableView.reloadData()
+        selectRowIfAvailable(preferredRow: buttonBindings.count - 1)
         toggleNoDataHint()
         notifyBLEHIDPPUnstableIfNeeded(for: recordedEvent)
         syncButtonsWithOptions()
@@ -241,8 +268,11 @@ extension PreferencesButtonsViewController {
 
     // 高亮已存在的行 (用于重复录制的视觉反馈)
     private func highlightExistingRow(with id: UUID) {
-        guard let row = buttonBindings.firstIndex(where: { $0.id == id }) else { return }
+        guard let buttonIndex = buttonBindings.firstIndex(where: { $0.id == id }) else { return }
+        let row = tableRowIndex(forButtonIndex: buttonIndex)
         tableView.deselectAll(nil)
+        selectedRuleID = id
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         tableView.scrollRowToVisible(row)
         if let cellView = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? ButtonTableCellView {
             cellView.highlight()
@@ -250,8 +280,11 @@ extension PreferencesButtonsViewController {
     }
 
     func removeButtonBinding(id: UUID) {
-        buttonBindings.removeAll(where: { $0.id == id })
+        guard let removedRow = buttonBindings.firstIndex(where: { $0.id == id }) else { return }
+        expandedButtonIDs.remove(id)
+        buttonBindings.remove(at: removedRow)
         tableView.reloadData()
+        selectRowIfAvailable(preferredRow: removedRow)
         toggleNoDataHint()
         syncButtonsWithOptions()
     }
@@ -274,42 +307,47 @@ extension PreferencesButtonsViewController {
         syncButtonsWithOptions()
     }
 
-    // MARK: - Gesture Binding CRUD
+    private func gestureBinding(for buttonBinding: ButtonBinding) -> GestureBinding? {
+        return gestureBindings.first { $0.triggerEvent == buttonBinding.triggerEvent }
+    }
 
-    private func addGestureRecordedEvent(_ event: InputEvent, isDuplicate: Bool) {
-        let recordedEvent = RecordedEvent(from: event)
-        if isDuplicate {
-            // 高亮已存在的手势行 (无特殊 highlight 方法, 只滚动到可见)
-            if let row = gestureBindings.firstIndex(where: { $0.triggerEvent == recordedEvent }) {
-                tableView.deselectAll(nil)
-                tableView.scrollRowToVisible(row)
+    private func updateInlineGesture(
+        forButtonID buttonID: UUID,
+        direction: GestureDirection,
+        shortcut: SystemShortcut.Shortcut?,
+        isScroll: Bool
+    ) {
+        guard let button = buttonBindings.first(where: { $0.id == buttonID }) else { return }
+        let actionName = shortcut?.identifier
+
+        if let index = gestureBindings.firstIndex(where: { $0.triggerEvent == button.triggerEvent }) {
+            gestureBindings[index] = isScroll
+                ? gestureBindings[index].withScrollAction(actionName, for: direction)
+                : gestureBindings[index].withAction(actionName, for: direction)
+            if !gestureBindings[index].hasAnyAction {
+                gestureBindings.remove(at: index)
             }
-            return
+        } else if actionName != nil {
+            var gesture = GestureBinding(triggerEvent: button.triggerEvent)
+            gesture = isScroll
+                ? gesture.withScrollAction(actionName, for: direction)
+                : gesture.withAction(actionName, for: direction)
+            gestureBindings.append(gesture)
         }
-        let binding = GestureBinding(triggerEvent: recordedEvent)
-        gestureBindings.append(binding)
+        syncGesturesWithOptions()
+    }
+
+    private func toggleInlineGestureEditor(forButtonID id: UUID) {
+        guard buttonBindings.contains(where: { $0.id == id }) else { return }
+        if expandedButtonIDs.contains(id) {
+            expandedButtonIDs.remove(id)
+        } else {
+            expandedButtonIDs.insert(id)
+        }
+        // Keep the button header as a fixed-height row. The editor is inserted
+        // as its own row below, so only the revealed content changes size.
         tableView.reloadData()
-        toggleNoDataHint()
-        syncGesturesWithOptions()
-    }
-
-    func removeGestureBinding(id: UUID) {
-        gestureBindings.removeAll(where: { $0.id == id })
-        tableView.reloadData()
-        toggleNoDataHint()
-        syncGesturesWithOptions()
-    }
-
-    func updateGestureBinding(id: UUID, direction: GestureDirection, shortcut: SystemShortcut.Shortcut?) {
-        guard let index = gestureBindings.firstIndex(where: { $0.id == id }) else { return }
-        gestureBindings[index] = gestureBindings[index].withAction(shortcut?.identifier, for: direction)
-        syncGesturesWithOptions()
-    }
-
-    func updateGestureScrollAction(id: UUID, direction: GestureDirection, shortcut: SystemShortcut.Shortcut?) {
-        guard let index = gestureBindings.firstIndex(where: { $0.id == id }) else { return }
-        gestureBindings[index] = gestureBindings[index].withScrollAction(shortcut?.identifier, for: direction)
-        syncGesturesWithOptions()
+        selectRule(id: id)
     }
 
     /// 更新按钮绑定 ("打开应用" 动作)
@@ -360,12 +398,11 @@ extension PreferencesButtonsViewController {
 extension PreferencesButtonsViewController: NSTableViewDelegate, NSTableViewDataSource {
 
     func toggleNoDataHint() {
-        let rowCount = currentRowCount
-        let hasData = rowCount != 0
+        let hasData = !buttonBindings.isEmpty
         updateViewVisibility(view: createButton, visible: !hasData)
         updateViewVisibility(view: tableEmpty, visible: !hasData)
         updateViewVisibility(view: tableHead, visible: hasData)
-        // tableFoot always visible so the segmented control stays accessible
+        // Keep the standard +/- controls available at bottom-left.
         updateViewVisibility(view: tableFoot, visible: true)
     }
 
@@ -374,32 +411,28 @@ extension PreferencesButtonsViewController: NSTableViewDelegate, NSTableViewData
         view.animator().alphaValue = visible ? 1 : 0
     }
 
-    private var currentRowCount: Int {
-        switch currentMode {
-        case .bindings: return buttonBindings.count
-        case .gestures: return gestureBindings.count
-        }
-    }
-
     // MARK: - Data Source
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        return currentRowCount
+        return tableRows.count
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumnIdentifier = tableColumn?.identifier else { return nil }
 
-        switch currentMode {
-        case .bindings:
+        guard tableRows.indices.contains(row) else { return nil }
+        switch tableRows[row] {
+        case .button(let buttonIndex):
             if let cell = tableView.makeView(withIdentifier: tableColumnIdentifier, owner: self) as? ButtonTableCellView {
-                let binding = buttonBindings[row]
+                let binding = buttonBindings[buttonIndex]
                 cell.configure(
                     with: binding,
                     onShortcutSelected: { [weak self] shortcut in
+                        self?.selectRule(id: binding.id)
                         self?.updateButtonBinding(id: binding.id, with: shortcut)
                     },
                     onCustomShortcutRecorded: { [weak self] customName in
+                        self?.selectRule(id: binding.id)
                         self?.updateButtonBinding(id: binding.id, withCustomName: customName)
                     },
                     onOpenTargetSelectionRequested: { [weak self] in
@@ -408,6 +441,10 @@ extension PreferencesButtonsViewController: NSTableViewDelegate, NSTableViewData
                     onDeleteRequested: { [weak self] in
                         self?.removeButtonBinding(id: binding.id)
                     },
+                    isExpanded: expandedButtonIDs.contains(binding.id),
+                    onDisclosureToggle: { [weak self] in
+                        self?.toggleInlineGestureEditor(forButtonID: binding.id)
+                    },
                     onBindingUpdated: { [weak self] updated in
                         self?.replaceButtonBinding(updated)
                     }
@@ -415,24 +452,32 @@ extension PreferencesButtonsViewController: NSTableViewDelegate, NSTableViewData
                 return cell
             }
 
-        case .gestures:
-            var cell = tableView.makeView(withIdentifier: Self.gestureCellIdentifier, owner: self) as? GestureTableCellView
+        case .gestureEditor(let buttonIndex):
+            var cell = tableView.makeView(withIdentifier: Self.inlineGestureCellIdentifier, owner: self) as? GestureTableCellView
             if cell == nil {
                 cell = GestureTableCellView(frame: .zero)
-                cell?.identifier = Self.gestureCellIdentifier
+                cell?.identifier = Self.inlineGestureCellIdentifier
             }
             if let cell = cell {
-                let binding = gestureBindings[row]
+                let button = buttonBindings[buttonIndex]
+                let binding = gestureBinding(for: button) ?? GestureBinding(triggerEvent: button.triggerEvent)
                 cell.configure(
                     with: binding,
                     onMovementActionChanged: { [weak self] direction, shortcut in
-                        self?.updateGestureBinding(id: binding.id, direction: direction, shortcut: shortcut)
+                        self?.updateInlineGesture(
+                            forButtonID: button.id,
+                            direction: direction,
+                            shortcut: shortcut,
+                            isScroll: false
+                        )
                     },
                     onScrollActionChanged: { [weak self] direction, shortcut in
-                        self?.updateGestureScrollAction(id: binding.id, direction: direction, shortcut: shortcut)
-                    },
-                    onDeleteRequested: { [weak self] in
-                        self?.removeGestureBinding(id: binding.id)
+                        self?.updateInlineGesture(
+                            forButtonID: button.id,
+                            direction: direction,
+                            shortcut: shortcut,
+                            isScroll: true
+                        )
                     }
                 )
                 return cell
@@ -443,29 +488,32 @@ extension PreferencesButtonsViewController: NSTableViewDelegate, NSTableViewData
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        switch currentMode {
-        case .bindings: return 44
-        case .gestures: return 150
+        guard tableRows.indices.contains(row) else { return ButtonTableCellView.collapsedRowHeight }
+        switch tableRows[row] {
+        case .button: return ButtonTableCellView.collapsedRowHeight
+        case .gestureEditor: return GestureTableCellView.inlineEditorHeight
         }
     }
 
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        guard tableRows.indices.contains(row) else { return false }
+        if case .gestureEditor = tableRows[row] { return false }
+        return true
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
+        if tableRows.indices.contains(tableView.selectedRow) {
+            selectedRuleID = ruleID(at: tableView.selectedRow)
+        }
         updateDelButtonState()
     }
 
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
-        switch currentMode {
-        case .bindings:
-            guard row < buttonBindings.count else { return nil }
-            let components = buttonBindings[row].triggerEvent.displayComponents
-            let keyOnly = components.count > 1 ? Array(components.dropFirst()) : components
-            return keyOnly.joined(separator: " ")
-        case .gestures:
-            guard row < gestureBindings.count else { return nil }
-            let components = gestureBindings[row].triggerEvent.displayComponents
-            let keyOnly = components.count > 1 ? Array(components.dropFirst()) : components
-            return keyOnly.joined(separator: " ")
-        }
+        guard tableRows.indices.contains(row),
+              case .button(let buttonIndex) = tableRows[row] else { return nil }
+        let components = buttonBindings[buttonIndex].triggerEvent.displayComponents
+        let keyOnly = components.count > 1 ? Array(components.dropFirst()) : components
+        return keyOnly.joined(separator: " ")
     }
 }
 
@@ -492,7 +540,7 @@ extension PreferencesButtonsViewController {
     /// 在 spinner 中心覆盖一个不绘制内容的 NSView 做热区载体, tracking area 挂它上面.
     /// overlay 一次性加入 root view, 约束跟随 spinner center, 生命周期与 VC 一致, 无需 layout 回调重建.
     private func setupActivityHitOverlay() {
-        let overlay = NSView()
+        let overlay = MouseTrackingPassthroughView()
         overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
         NSLayoutConstraint.activate([
@@ -666,25 +714,14 @@ private extension NSTableView {
 extension PreferencesButtonsViewController: KeyRecorderDelegate {
 
     func validateRecordedEvent(_ recorder: KeyRecorder, event: InputEvent) -> Bool {
-        switch currentMode {
-        case .bindings:
-            let recordedEvent = normalizedRecordedEventForButtonBinding(from: event)
-            return !buttonBindings.contains(where: { $0.triggerEvent == recordedEvent })
-        case .gestures:
-            let recordedEvent = RecordedEvent(from: event)
-            return !gestureBindings.contains(where: { $0.triggerEvent == recordedEvent })
-        }
+        let recordedEvent = normalizedRecordedEventForButtonBinding(from: event)
+        return !Self.hasButtonBinding(with: recordedEvent, buttonBindings: buttonBindings)
     }
 
     func onEventRecorded(_ recorder: KeyRecorder, didRecordEvent event: InputEvent, isDuplicate: Bool) {
         DispatchQueue.main.asyncAfter(deadline: .now() + KeyRecorder.recordingFeedbackDelay(isDuplicate: isDuplicate)) { [weak self] in
             guard let self = self else { return }
-            switch self.currentMode {
-            case .bindings:
-                self.addButtonRecordedEvent(event, isDuplicate: isDuplicate)
-            case .gestures:
-                self.addGestureRecordedEvent(event, isDuplicate: isDuplicate)
-            }
+            self.addButtonRecordedEvent(event, isDuplicate: isDuplicate)
         }
     }
 
@@ -692,5 +729,12 @@ extension PreferencesButtonsViewController: KeyRecorderDelegate {
         let recordedEvent = RecordedEvent(from: event)
         let diagnosis = LogiCenter.shared.buttonCaptureDiagnosis(forMosCode: event.code)
         return recordedEvent.normalizedForButtonBinding(diagnosis: diagnosis)
+    }
+
+    static func hasButtonBinding(
+        with event: RecordedEvent,
+        buttonBindings: [ButtonBinding]
+    ) -> Bool {
+        return buttonBindings.contains { $0.triggerEvent == event }
     }
 }
